@@ -1,0 +1,50 @@
+# ----------------------------
+# Python Generated Files
+# ----------------------------
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+build/
+dist/
+wheels/
+*.egg-info/
+
+# ----------------------------
+# Virtual Environments
+# ----------------------------
+.venv/
+venv/
+env/
+
+# ----------------------------
+# FAISS & Vector Index Files
+# ----------------------------
+data/processed/
+*.index
+*.pkl
+
+# ----------------------------
+# Local Dataset / Cache
+# ----------------------------
+*.parquet
+*.csv
+*.jsonl
+.cache/
+
+# ----------------------------
+# Environment Variables
+# ----------------------------
+.env
+
+# ----------------------------
+# IDE Files
+# ----------------------------
+.vscode/
+.idea/
+
+# ----------------------------
+# OS Files
+# ----------------------------
+.DS_Store
+Thumbs.db
