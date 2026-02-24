@@ -14,3 +14,6 @@ class ConversationMemory:
         for q, r in self.history:
             memory_text += f"User: {q}\nAssistant: {r}\n\n"
         return memory_text
+
+    def clear(self):
+        self.history = []

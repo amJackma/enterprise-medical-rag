@@ -1,37 +1,66 @@
 # =========================
-# Medical RAG Configuration
+# Enterprise Medical RAG Configuration
 # =========================
 
 project:
-  name: medical_rag_chatbot
-  version: 1.0.0
+  name: enterprise_medical_rag
+  version: 2.0.0
 
+# -----------------------------------
+# Paths
+# -----------------------------------
 paths:
   raw_data: data/raw/chatdoctor.parquet
   processed_chunks: data/processed/chunks.pkl
-  faiss_index: data/processed/faiss_index
+  faiss_index: data/processed/faiss.index
 
+# -----------------------------------
+# Dataset
+# -----------------------------------
 dataset:
-  max_rows: 5000   # reduce for faster indexing (set to null for full dataset)
+  max_rows: 5000     # set to null for full dataset
 
-
+# -----------------------------------
+# Embedding Model
+# -----------------------------------
 embedding:
-  model_name: BAAI/bge-base-en-v1.5
+  model_name: all-MiniLM-L6-v2
   normalize: true
+  device: cpu        # change to "cuda" if GPU available
 
+# -----------------------------------
+# LLM Configuration
+# -----------------------------------
 llm:
   provider: ollama
-  model_name: llama3
+  model_name: mistral
   temperature: 0.2
-  max_tokens: 512
+  max_tokens: 256
 
+# -----------------------------------
+# Retrieval Configuration
+# -----------------------------------
 retrieval:
-  top_k: 5
+  top_k: 3
+  use_mmr: true
+  lambda: 0.5
 
+# -----------------------------------
+# Reranker Configuration
+# -----------------------------------
+reranker:
+  model_name: cross-encoder/ms-marco-MiniLM-L-6-v2
+
+# -----------------------------------
+# Chunking Configuration
+# -----------------------------------
 chunking:
-  chunk_size: 800
-  chunk_overlap: 100
+  chunk_size: 500
+  chunk_overlap: 50
 
+# -----------------------------------
+# Safety Configuration
+# -----------------------------------
 safety:
   emergency_keywords:
     - chest pain
@@ -40,3 +69,28 @@ safety:
     - unconscious
     - severe bleeding
     - suicidal
+
+# -----------------------------------
+# RBAC Configuration
+# -----------------------------------
+rbac:
+  roles:
+    admin:
+      max_tokens: 512
+      allow_memory: true
+      allowed_models: ["mistral", "llama3"]
+
+    doctor:
+      max_tokens: 384
+      allow_memory: true
+      allowed_models: ["mistral"]
+
+    analyst:
+      max_tokens: 256
+      allow_memory: false
+      allowed_models: ["mistral"]
+
+    public:
+      max_tokens: 256
+      allow_memory: false
+      allowed_models: ["mistral"]

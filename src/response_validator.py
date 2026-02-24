@@ -1,17 +1,19 @@
 import json
 
+import re
 
 class ResponseValidator:
-    def validate(self, response: str):
-        """
-        Validate and parse JSON response.
-        """
 
+    def validate(self, response: str):
         try:
-            parsed = json.loads(response)
-            return parsed
-        except json.JSONDecodeError:
-            return {
-                "error": "Model response is not valid JSON.",
-                "raw_output": response
-            }
+            return json.loads(response)
+        except Exception:
+            # Attempt repair
+            repaired = response.replace("'", '"')
+            try:
+                return json.loads(repaired)
+            except Exception:
+                return {
+                    "error": "Model response is not valid JSON.",
+                    "raw_output": response
+                }

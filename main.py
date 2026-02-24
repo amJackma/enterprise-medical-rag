@@ -14,13 +14,16 @@ from src.rag_pipeline import RAGPipeline
 def main():
     config = load_config()
 
+    # ---------------------------------------------------
+    # 1️⃣ Ensure Directories
+    # ---------------------------------------------------
     ensure_directories(["data/processed"])
 
-    index_path = "data/processed/faiss.index"
-    metadata_path = "data/processed/chunks.pkl"
+    index_path = config["paths"]["faiss_index"]
+    metadata_path = config["paths"]["processed_chunks"]
 
     # ---------------------------------------------------
-    # 1️⃣ Embedding Model
+    # 2️⃣ Embedding Model
     # ---------------------------------------------------
     embedding_model = EmbeddingModel(
         model_name=config["embedding"]["model_name"],
@@ -31,14 +34,14 @@ def main():
     vector_store = None
 
     # ---------------------------------------------------
-    # 2️⃣ Load or Build Index (HNSW)
+    # 3️⃣ Load or Build FAISS Index
     # ---------------------------------------------------
     if os.path.exists(index_path) and os.path.exists(metadata_path):
         try:
             print("Loading existing FAISS index...")
             vector_store = VectorStore(
                 dimension=embedding_model.get_dimension(),
-                use_hnsw=True
+                use_hnsw=True,
             )
             vector_store.load(index_path, metadata_path)
         except Exception:
@@ -69,7 +72,6 @@ def main():
 
         chunks = chunker.chunk_texts(documents)
 
-        # Incremental embedding for memory efficiency
         dimension = embedding_model.get_dimension()
         vector_store = VectorStore(dimension=dimension, use_hnsw=True)
 
@@ -82,42 +84,57 @@ def main():
         vector_store.save(index_path, metadata_path)
 
     # ---------------------------------------------------
-    # 3️⃣ Retriever + Reranker + LLM
+    # 4️⃣ Retriever (MMR Enabled)
     # ---------------------------------------------------
     retriever = Retriever(
         embedding_model=embedding_model,
         vector_store=vector_store,
         top_k=config["retrieval"]["top_k"],
+        use_mmr=config["retrieval"]["use_mmr"],
+        lambda_param=config["retrieval"]["lambda"],
     )
 
+    # ---------------------------------------------------
+    # 5️⃣ Reranker
+    # ---------------------------------------------------
     reranker = Reranker(
         model_name=config["reranker"]["model_name"]
     )
 
+    # ---------------------------------------------------
+    # 6️⃣ LLM
+    # ---------------------------------------------------
     llm = LocalLLM(
         model_name=config["llm"]["model_name"],
         temperature=config["llm"]["temperature"],
         max_tokens=config["llm"]["max_tokens"],
     )
 
+    # ---------------------------------------------------
+    # 7️⃣ RAG Pipeline
+    # ---------------------------------------------------
     pipeline = RAGPipeline(
         retriever=retriever,
         llm=llm,
-        reranker=reranker
+        reranker=reranker,
     )
 
-    print("\nEnterprise Medical RAG Ready.")
-    print("Available roles: admin | doctor | analyst | public")
+    print("\n🏥 Enterprise Medical RAG Ready.")
+    print("Available roles:", ", ".join(config["rbac"]["roles"].keys()))
     print("Type 'exit' to quit.\n")
 
     # ---------------------------------------------------
-    # 4️⃣ CLI Loop (Role-aware)
+    # 8️⃣ CLI Loop (Role-aware)
     # ---------------------------------------------------
     while True:
         user_role = input("Enter role: ").strip().lower()
 
         if user_role == "exit":
             break
+
+        if user_role not in config["rbac"]["roles"]:
+            print("Invalid role. Try again.")
+            continue
 
         query = input("You: ").strip()
 
@@ -126,6 +143,7 @@ def main():
 
         try:
             response = pipeline.run(query, user_role=user_role)
+
             print("\nDoctorBot Response:")
             print(response)
             print("-" * 60)

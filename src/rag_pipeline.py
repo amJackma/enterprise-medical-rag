@@ -4,16 +4,23 @@ from src.guardrails import Guardrails
 from src.memory import ConversationMemory
 from src.response_validator import ResponseValidator
 from src.rbac import RBACManager
+from src.prompt_injection import PromptInjectionDetector
+
+
 class RAGPipeline:
     def __init__(self, retriever, llm, reranker=None):
         self.config = load_config()
+
         self.retriever = retriever
         self.llm = llm
         self.reranker = reranker
+
         self.rbac = RBACManager()
         self.memory = ConversationMemory()
         self.guardrails = Guardrails()
         self.validator = ResponseValidator()
+        self.prompt_detector = PromptInjectionDetector()
+
         self.safety = SafetyFilter(
             emergency_keywords=self.config["safety"]["emergency_keywords"]
         )
@@ -22,29 +29,57 @@ class RAGPipeline:
         self.response_cache = {}
 
     # -----------------------------------
-    # Build prompt
+    # Build Prompt (Role-aware + token-safe)
     # -----------------------------------
-    def build_prompt(self, query: str, contexts: list[str]) -> str:
-        """
-        Build structured medical prompt with memory + controlled context size.
-        """
+    def build_prompt(
+        self,
+        query: str,
+        contexts: list[str],
+        user_role: str,
+        memory_enabled: bool
+    ) -> str:
 
-        # Limit each chunk length to prevent token explosion
-        trimmed_contexts = [c[:500] for c in contexts]
+        # -----------------------------------
+        # Role-aware compression
+        # -----------------------------------
+                # -----------------------------------
+        # Role-aware compression
+        # -----------------------------------
+        if user_role == "public":
+            # Smaller context to prevent token overflow
+            trimmed_contexts = [c[:200] for c in contexts[:2]]
+
+            system_instruction = (
+                "Provide brief educational medical information only. "
+                "Each field must be concise (maximum 2-3 short sentences). "
+                "Do NOT provide diagnosis or prescriptions. "
+                "Return a valid JSON object with the following keys: "
+                "possible_explanations, general_guidance, when_to_seek_help."
+            )
+
+        else:
+            # Full context for higher roles
+            trimmed_contexts = [c[:400] for c in contexts]
+
+            system_instruction = (
+                "Provide educational medical information only. "
+                "Do NOT provide diagnosis or prescriptions. "
+                "Ensure the response is complete and valid JSON. "
+                "Return a JSON object with keys: "
+                "possible_explanations, general_guidance, when_to_seek_help."
+            )
+
         context_block = "\n\n".join(trimmed_contexts)
 
-        # Add conversation memory
-        memory_block = self.memory.get_context()
+        # -----------------------------------
+        # Memory (only if allowed)
+        # -----------------------------------
+        memory_block = self.memory.get_context() if memory_enabled else ""
 
-        prompt = f"""
+        return f"""
 You are a medical assistant AI.
 
-IMPORTANT:
-- Provide educational information only.
-- Do NOT provide a diagnosis.
-- Do NOT prescribe medication.
-- If the information is insufficient, say so clearly.
-- Return your answer STRICTLY in valid JSON format.
+{system_instruction}
 
 Conversation History:
 {memory_block}
@@ -62,118 +97,134 @@ Return response in EXACTLY this JSON format:
   "general_guidance": "...",
   "when_to_seek_help": "..."
 }}
-"""
-
-        return prompt.strip()
+""".strip()
 
     # -----------------------------------
-    # Run pipeline
+    # Enterprise Execution Pipeline
     # -----------------------------------
-def run(self, query: str, user_role: str = "public") -> dict:
-    """
-    Enterprise-grade RAG execution pipeline with:
-    - RBAC enforcement
-    - Prompt injection detection
-    - Safety filter
-    - Retrieval + Reranking
-    - Guardrails
-    - Structured validation
-    - Memory control
-    - Caching
-    """
+    def run(self, query: str, user_role: str = "public") -> dict:
 
-    if not query or not query.strip():
-        raise ValueError("Query cannot be empty.")
+        if not query or not query.strip():
+            raise ValueError("Query cannot be empty.")
 
-    # ---------------------------------------------------
-    # 1️⃣ RBAC Policy Enforcement (FIRST)
-    # ---------------------------------------------------
-    policy = self.rbac.get_policy(user_role)
+        # ---------------------------------------------------
+        # 1️⃣ RBAC Policy Enforcement
+        # ---------------------------------------------------
+        policy = self.rbac.get_policy(user_role)
 
-    # Enforce model access
-    if self.llm.model_name not in policy["allowed_models"]:
-        raise PermissionError("Model not allowed for this role.")
+        if self.llm.model_name not in policy["allowed_models"]:
+            raise PermissionError("Model not allowed for this role.")
 
-    # Enforce token limit
-    self.llm.max_tokens = policy["max_tokens"]
+        memory_enabled = policy["allow_memory"]
 
-    # Enforce memory access
-    memory_enabled = policy["allow_memory"]
-    if not memory_enabled:
-        self.memory.history = []
+        if not memory_enabled:
+            self.memory.history = []
 
-    # ---------------------------------------------------
-    # 2️⃣ Prompt Injection Detection
-    # ---------------------------------------------------
-    if self.prompt_detector.detect(query):
-        return {
-            "error": "Request violates system policy.",
-            "type": "policy_violation"
-        }
+        # ---------------------------------------------------
+        # 2️⃣ Prompt Injection Detection
+        # ---------------------------------------------------
+        if self.prompt_detector.detect(query):
+            return {
+                "error": "Request violates system policy.",
+                "type": "policy_violation"
+            }
 
-    # ---------------------------------------------------
-    # 3️⃣ Safety Layer (Emergency Handling)
-    # ---------------------------------------------------
-    if self.safety.check_emergency(query):
-        return {
-            "emergency": True,
-            "message": self.safety.emergency_response()
-        }
+        # ---------------------------------------------------
+        # 3️⃣ Emergency Safety
+        # ---------------------------------------------------
+        if self.safety.check_emergency(query):
+            return {
+                "emergency": True,
+                "message": self.safety.emergency_response()
+            }
 
-    # ---------------------------------------------------
-    # 4️⃣ Response Cache (After Policy Checks)
-    # ---------------------------------------------------
-    cache_key = f"{user_role}:{query}"
+        # ---------------------------------------------------
+        # 4️⃣ Cache
+        # ---------------------------------------------------
+        cache_key = f"{user_role}:{query}"
+        if cache_key in self.response_cache:
+            return self.response_cache[cache_key]
 
-    if cache_key in self.response_cache:
-        return self.response_cache[cache_key]
+        # ---------------------------------------------------
+        # 5️⃣ Retrieval
+        # ---------------------------------------------------
+        contexts = self.retriever.retrieve(query)
 
-    # ---------------------------------------------------
-    # 5️⃣ Retrieval
-    # ---------------------------------------------------
-    contexts = self.retriever.retrieve(query)
+        if not contexts:
+            return {
+                "error": "Insufficient information to answer the question."
+            }
 
-    if not contexts:
-        return {
-            "error": "Insufficient information to answer the question."
-        }
+        # ---------------------------------------------------
+        # 6️⃣ Reranking
+        # ---------------------------------------------------
+        if self.reranker:
+            contexts = self.reranker.rerank(query, contexts)
 
-    # ---------------------------------------------------
-    # 6️⃣ Reranking
-    # ---------------------------------------------------
-    if self.reranker:
-        contexts = self.reranker.rerank(query, contexts)
+        # ---------------------------------------------------
+        # 7️⃣ Prompt Build
+        # ---------------------------------------------------
+        prompt = self.build_prompt(
+            query=query,
+            contexts=contexts,
+            user_role=user_role,
+            memory_enabled=memory_enabled
+        )
 
-    # ---------------------------------------------------
-    # 7️⃣ Prompt Construction
-    # ---------------------------------------------------
-    prompt = self.build_prompt(query, contexts)
+        # ---------------------------------------------------
+        # 8️⃣ Dynamic Token Budgeting
+        # ---------------------------------------------------
+        approx_prompt_tokens = int(len(prompt) / 3.5)
+        max_context_window = 4096
+        safety_buffer = 150
 
-    # ---------------------------------------------------
-    # 8️⃣ LLM Generation (Streaming)
-    # ---------------------------------------------------
-    response = self.llm.generate(prompt, stream=True)
+        available_tokens = max_context_window - approx_prompt_tokens - safety_buffer
+        minimum_generation_tokens = 300
 
-    # ---------------------------------------------------
-    # 9️⃣ Guardrails Post-Processing
-    # ---------------------------------------------------
-    response = self.guardrails.validate_output(response)
+        generation_budget = min(policy["max_tokens"], available_tokens)
 
-    # ---------------------------------------------------
-    # 🔟 Structured Validation
-    # ---------------------------------------------------
-    validated = self.validator.validate(response)
+        self.llm.max_tokens = max(
+            minimum_generation_tokens,
+            generation_budget
+        )
 
-    # ---------------------------------------------------
-    # 1️⃣1️⃣ Memory Update (If Allowed)
-    # ---------------------------------------------------
-    if memory_enabled:
-        self.memory.add(query, response)
+        # ---------------------------------------------------
+        # 9️⃣ LLM Generation
+        # ---------------------------------------------------
+        try:
+            response = self.llm.generate(prompt, stream=False)
+        except Exception:
+            # one retry
+            response = self.llm.generate(prompt, stream=False)
 
-    # ---------------------------------------------------
-    # 1️⃣2️⃣ Cache Response
-    # ---------------------------------------------------
-    self.response_cache[cache_key] = validated
+        # ---------------------------------------------------
+        # 🔟 Guardrails
+        # ---------------------------------------------------
+        response = self.guardrails.validate_output(response)
 
-    return validated
+        # ---------------------------------------------------
+        # 1️⃣1️⃣ Structured Validation
+        # ---------------------------------------------------
+        validated = self.validator.validate(response)
 
+        # ---------------------------------------------------
+        # 1️⃣2️⃣ Auto-Retry if JSON invalid
+        # ---------------------------------------------------
+        if "error" in validated:
+            self.llm.max_tokens += 150
+            response = self.llm.generate(prompt, stream=False)
+            response = self.guardrails.validate_output(response)
+            validated = self.validator.validate(response)
+
+        # ---------------------------------------------------
+        # 1️⃣3️⃣ Memory Update
+        # ---------------------------------------------------
+        if memory_enabled and "error" not in validated:
+            self.memory.add(query, validated)
+
+        # ---------------------------------------------------
+        # 1️⃣4️⃣ Cache
+        # ---------------------------------------------------
+        self.response_cache[cache_key] = validated
+
+        return validated
